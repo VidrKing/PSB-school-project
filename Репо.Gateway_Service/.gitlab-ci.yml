@@ -1,0 +1,3 @@
+include:
+    - project: 'PSB_School_Project/DevOps'
+      file: '/.gitlab-ci.yml'

@@ -1,0 +1,45 @@
+data_dir: "/var/lib/vector"
+
+api:
+  enabled: true
+  playground: false
+  address: "127.0.0.1:8686"
+
+sources:
+  nginx_logs:
+    type: file
+    include: [ "/tmp/nginx/access.json.log" ]
+    read_from: beginning
+
+transforms:
+  nginx_parse_json:
+    inputs:
+      - nginx_logs
+    type: remap
+    drop_on_error: false
+    source: |-
+      . |= object!(parse_json!(.message))
+
+sinks:
+  opensearch_log_out_raw:
+    inputs:
+      - nginx_parse_json
+    type: "elasticsearch"
+    endpoints: ["https://opensearch:9200"]
+    mode: bulk
+    doc_type: _doc
+    bulk:
+      index: "user-{{ opensearch.index.username }}-%Y.%m.%d"
+    auth:
+      strategy: basic
+      user: "{{ opensearch.vector.username }}"
+      password: "{{ opensearch.vector.password }}"
+    healthcheck:
+      enabled: true
+    tls:
+      verify_certificate: false
+      verify_hostname: false
+    buffer:
+      max_size: 268435488
+      type: disk
+      when_full: block

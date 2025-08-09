@@ -1,0 +1,10 @@
+---
+#Переменные под роль deploy_dotnet_app_role
+
+gitlab_url: gitlab
+
+branches:
+  special_branches:
+    - main
+    - production
+    - staging

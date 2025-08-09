@@ -1,0 +1,1 @@
+Смотри на install-vault.sh в st05

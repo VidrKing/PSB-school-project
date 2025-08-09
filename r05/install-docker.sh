@@ -1,0 +1,1 @@
+Смотри на install-docker.sh в st05

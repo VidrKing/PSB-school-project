@@ -1,0 +1,57 @@
+---
+#Установка nginx на сервер и настройка его под развёрнутое на этом же хосте dotnet приложение
+
+- name: Устанавливаем значение domainservice.port_proxy_pass (если domainservice_port_proxy_pass определена)
+  set_fact:
+    domainservice: "{{ domainservice | combine({'port_proxy_pass': domainservice_port_proxy_pass}) | combine({'nginx_location_without_hostname': domainservice.nginx_location_without_hostname}) if domainservice_port_proxy_pass is defined else domainservice }}"
+
+- name: Устанавливаем значение gatewayservice.port_proxy_pass (если gatewayservice_port_proxy_pass определена)
+  set_fact:
+    gatewayservice: "{{ gatewayservice | combine({'port_proxy_pass': gatewayservice_port_proxy_pass}) | combine({'nginx_location_without_hostname': gatewayservice.nginx_location_without_hostname}) if gatewayservice_port_proxy_pass is defined else gatewayservice }}"
+
+- name: Проверяем, установлен ли dotnet
+  command: dotnet --version
+  register: dotnet_version_check
+  ignore_errors: true
+
+- name: Обновляем кэш пакетов
+  become: true
+  apt:
+    update_cache: yes
+
+- name: Устанавливаем nginx и зависимости
+  become: true
+  apt:        #Плохо и неправильно через apt, так ещё и latest, но пока без конкретных версий
+    name: "{{ item }}"
+    state: latest
+  loop: "{{ download_programs }}"
+
+- name: Удаляем дефолтный сайт nginx
+  become: true
+  file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+
+- name: Загружаем новый основной конфиг для nginx под корректную работу Vault
+  become: true
+  template:
+    src: general.nginx.conf.j2
+    dest: "/etc/nginx/nginx.conf"
+
+- name: Загружаем новый конфиг для nginx под проект (под DomainService и GatewayService)
+  become: true
+  template:
+    src: nginx.conf.j2
+    dest: "/etc/nginx/conf.d/services.{{ inventory_hostname }}.conf"
+
+- name: Запускаем Nginx с новым конфигом
+  become: true
+  service:
+    name: nginx
+    state: reloaded
+
+#Надо бы изучить, как это сделать через модуль, но пока как-то неудача, так что command
+- name: Получаем SSL сертификат для домена
+  become: true
+  command: >
+    certbot --nginx -d {{ inventory_hostname }}.psb.roleum.ru --non-interactive --agree-tos --email dbarazenko@mail.ru --test-cert

@@ -1,0 +1,279 @@
+image: nexus:9003/mcr.microsoft.com/dotnet/sdk:6.0
+
+stages:
+  - build
+  - test
+  - analyze
+  - deploy
+  - package
+
+# Этап сборки
+build:
+  stage: build
+  tags:
+    - project-docker-runner
+  script:
+    - apt-get update
+    - apt-get install -y tree
+    - tree
+    - dotnet build
+  rules:
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "production"'
+      when: manual
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: always
+    - when: never
+
+# Этап тестирования
+test:
+  stage: test
+  tags:
+    - project-docker-runner
+  script:
+    - echo "Запуск юнит тестов..."
+    - dotnet test
+  rules:
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "production"'
+      when: manual
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: always
+    - when: never
+
+# Этап анализа с помощью SonarQube
+analyze:
+  image: nexus:9001/sonarsource/sonar-scanner-cli:10.0
+  stage: analyze
+  tags:
+    - project-docker-runner
+  variables:
+    # Переменные окружения, которые будут использоваться в скрипте
+    VAULT_ADDR: http://vault:8200
+    VAULT_VERSION: vault_1.15.4_linux_amd64
+    VAULT_VERSION_ZIP: $VAULT_VERSION.zip
+    NEXUS_REPOS_VAULT_PATH: https://nexus/repository/shared-files
+    VAULT_PATH_SONAR_TOKEN: dbarazenko/sonarqube/tokens
+    VAULT_FIELD_SONAR_TOKEN_PROJECT_SCHOOL: project_school
+    VAULT_PATH_SONAR_HOST: dbarazenko/sonarqube/host
+    VAULT_FIELD_SONAR_HOST_URL: url
+  before_script:
+    - wget --no-check-certificate $NEXUS_REPOS_VAULT_PATH/$VAULT_VERSION_ZIP -q
+    - unzip -o $VAULT_VERSION_ZIP
+    - export VAULT_PATH=$(realpath vault)
+    - echo "Получение токена из Vault..."
+    - export VAULT_TOKEN="$($VAULT_PATH write -field=token auth/jwt/login role=dbarazenko jwt=$CI_JOB_JWT)"
+    - echo "Подготовка необходимых переменных..."
+    - export SONAR_TOKEN=$($VAULT_PATH kv get -field=$VAULT_FIELD_SONAR_TOKEN_PROJECT_SCHOOL -mount=students $VAULT_PATH_SONAR_TOKEN)
+    - export SONAR_PROJECT_KEY=$CI_PROJECT_NAMESPACE:$CI_PROJECT_NAME
+    - export SONAR_PROJECT_NAME=$CI_PROJECT_PATH
+  script:
+    - echo "Отправка кода в SonarQube..."
+    - sonar-scanner
+      -Dsonar.host.url=$($VAULT_PATH kv get -field=$VAULT_FIELD_SONAR_HOST_URL -mount=students $VAULT_PATH_SONAR_HOST)
+      -Dsonar.login=$SONAR_TOKEN
+      -Dsonar.projectKey=$SONAR_PROJECT_KEY
+      -Dsonar.projectName=$SONAR_PROJECT_NAME
+  rules:
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "production"'
+      when: manual
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+    - when: never
+  allow_failure: true
+
+deploy-nginx-vector-app:
+  stage: deploy
+  tags:
+    - project-docker-runner
+  variables:
+    # Переменные окружения, которые будут использоваться в скрипте
+    TARGET_BRANCH_NAME: ${CI_COMMIT_BRANCH}       #Если это merge request, то эта переменная далее переопределится
+    VAULT_ADDR: http://vault:8200
+    VAULT_VERSION: vault_1.15.4_linux_amd64
+    VAULT_VERSION_ZIP: $VAULT_VERSION.zip
+    VAULT_PATH_GL_PROJ_ANS_TOKEN: dbarazenko/gitlab/psb_school_project/ansible_storage/tokens
+    VAULT_FIELD_GL_PROJ_ANS_TOKEN: project-clone-token
+    NEXUS_REPOS_VAULT_PATH: https://nexus/repository/shared-files
+    GL_PROJ_ANS_NAME: ansible_storage
+    GL_PROJ_ANS_PATH: gitlab/psb_school_project/$GL_PROJ_ANS_NAME.git
+    ANS_START_FILE: start-ansible-project.sh
+    ANS_PLBK_FILE: playbook-project-vector-nginx.yml
+    ANS_PLBK_DEPLOY_FILE: playbook-project-deploy.yml
+    SERVER_DOMAIN_NAME: st05
+    VAULT_PATH_SSH_KEY_PROJ: dbarazenko/vm/r05/user/ssh/proj-key/from-r-to-st
+    VAULT_FIELD_SSH_KEY_PROJ_PATH: path
+    VAULT_FIELD_SSH_KEY_PROJ_KEY: key
+    VAULT_PATH_EXVAR_SERV_DNET_PATH: dbarazenko/ansible/playbook/proj/server/dotnet
+    VAULT_FIELD_EXVAR_SERV_DNET_PATH: path
+    VAULT_PATH_GL_PROJ_DOMAIN_APP_PORT: dbarazenko/gitlab/dbarazenko/domainservice/port
+    VAULT_FIELD_GL_PROJ_DOMAIN_APP_PORT_PRPASS: port_proxy_pass
+    VAULT_PATH_GL_PROJ_GATEW_APP_PORT: dbarazenko/gitlab/dbarazenko/gatewayservice/port
+    VAULT_FIELD_GL_PROJ_GATEW_APP_PORT_PRPASS: port_proxy_pass
+    VAULT_PATH_GL_PROJ_PWD_APP_PORT: dbarazenko/gitlab/dbarazenko/${CI_PROJECT_NAME}/port
+    VAULT_FIELD_GL_PROJ_PWD_APP_PORT_PRPASS: port_proxy_pass
+    VAULT_PATH_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN: dbarazenko/gitlab/${CI_PROJECT_NAME}/ansible_vault/deploy_tokens
+    VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN: downloading_repository_${CI_PROJECT_NAME}
+    VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD: decrypt_password
+    VAULT_PATH_VECTOR_OPENS_ANS_ROLE: dbarazenko/vector-opensearch/ansible/vector_role
+    VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_FILE: ansible-vault-file
+    VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_PASSWORD: decrypt_password
+    FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN: "$(VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN).yml"
+    FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD: "$(VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD).$(VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN).txt"
+    FILE_VECTOR_OPENS_ANS_ROLE_FILE: "$(VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_FILE).yml"
+    FILE_VECTOR_OPENS_ANS_ROLE_PASSWORD: "$(VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_PASSWORD).$(VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_FILE).txt"
+  before_script:
+    - echo "Определяем, какая на самом деле целевая ветка пайплайна"
+    - '[[ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" ]] && TARGET_BRANCH_NAME=${CI_MERGE_REQUEST_TARGET_BRANCH_NAME} || true'        #Не моя реализация, но сам придумал идею
+    - wget --no-check-certificate $NEXUS_REPOS_VAULT_PATH/$VAULT_VERSION_ZIP -q
+    - unzip -o $VAULT_VERSION_ZIP
+    - export VAULT_PATH=$(realpath vault)
+    - echo "Получение токена из Vault..."
+    - export VAULT_TOKEN="$($VAULT_PATH write -field=token auth/jwt/login role=dbarazenko jwt=$CI_JOB_JWT)"
+    - echo "Подготовка необходимых переменных..."
+    - export VAULT_SSH_KEY_PROJ_PATH="$($VAULT_PATH kv get -field=$VAULT_FIELD_SSH_KEY_PROJ_PATH -mount=students $VAULT_PATH_SSH_KEY_PROJ)"
+    - echo "Вытягивание ssh ключа из vault..."
+    - mkdir -p "$(dirname $VAULT_SSH_KEY_PROJ_PATH)"
+    - touch $VAULT_SSH_KEY_PROJ_PATH
+    - $VAULT_PATH kv get -field=$VAULT_FIELD_SSH_KEY_PROJ_KEY -mount=students $VAULT_PATH_SSH_KEY_PROJ > $VAULT_SSH_KEY_PROJ_PATH
+    - chmod 400 $VAULT_SSH_KEY_PROJ_PATH
+    - echo "Скачивание репы с ansible плейбуками"
+    - apt-get update
+    - git clone https://$VAULT_FIELD_GL_PROJ_ANS_TOKEN:$($VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_ANS_TOKEN -mount=students $VAULT_PATH_GL_PROJ_ANS_TOKEN)@$GL_PROJ_ANS_PATH
+    - echo "Установка Ansible (да, так плохо поступать, просто рандомный ansible устанавливать и надо бы изучить вопрос, есть ли в nexus ПСБ образ, но а почему бы и нет:)..."
+    - apt-get install -y ansible > /dev/null
+    - echo "Установка nslookup..."
+    - apt-get install -y dnsutils > /dev/null
+    - echo "Установка dirname..."
+    - apt-get install -y coreutils > /dev/null
+  script:
+    - echo "Целевая ветка, под которую делается развёртывание"
+    - 'echo "Target Branch: $TARGET_BRANCH_NAME"'
+    - export ANS_START_FILE_PATH="$(find . -type f -name "$ANS_START_FILE" -print)"
+    - chmod 100 $ANS_START_FILE_PATH
+    - $ANS_START_FILE_PATH
+    - echo "Экспортируем переменные, необходимые для запуска плейбука..."
+    - export VAULT_TOKEN="$($VAULT_PATH write -field=token auth/jwt/login role=dbarazenko jwt=$CI_JOB_JWT)"
+    - export VAULT_PATH=$(realpath vault)
+    - export ANS_EXVAR_DNET_SERV_PATH="$($VAULT_PATH kv get -field=$VAULT_FIELD_EXVAR_SERV_DNET_PATH -mount=students $VAULT_PATH_EXVAR_SERV_DNET_PATH)"
+    - export ANS_EXVAR_DOMAIN_APP_PORT_PRPASS="$($VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_DOMAIN_APP_PORT_PRPASS -mount=students $VAULT_PATH_GL_PROJ_DOMAIN_APP_PORT)"
+    - export ANS_EXVAR_GATEW_APP_PORT_PRPASS="$($VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_GATEW_APP_PORT_PRPASS -mount=students $VAULT_PATH_GL_PROJ_GATEW_APP_PORT)"
+    - export ANS_EXVAR_PWD_APP_PORT_PRPASS="$($VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_PWD_APP_PORT_PRPASS -mount=students $VAULT_PATH_GL_PROJ_PWD_APP_PORT)"
+    - echo "Находим и запоминаем расположение нужных нам плейбуков..."
+    - export ANS_PLBK_FILE_PATH_DIR="$(dirname "$(realpath "$(find . -type f -name "$ANS_PLBK_FILE" -print -quit)")")"
+    - export ANS_PLBK_DEPLOY_FILE_PATH_DIR="$(dirname "$(realpath "$(find . -type f -name "$ANS_PLBK_DEPLOY_FILE" -print -quit)")")"
+    - echo "Переходим в директорию с плейбуком (без развёртывания приложения на сервере)..."
+    - cd $ANS_PLBK_FILE_PATH_DIR
+    - pwd
+    - echo "Качаем из вольта зашифрованный секрет со значениями пользователей, необходимых для корректной работы Vector"
+    - $VAULT_PATH kv get -field=$VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_FILE -mount=students $VAULT_PATH_VECTOR_OPENS_ANS_ROLE > $ANS_PLBK_FILE_PATH_DIR/$FILE_VECTOR_OPENS_ANS_ROLE_FILE
+    - $VAULT_PATH kv get -field=$VAULT_FIELD_VECTOR_OPENS_ANS_ROLE_PASSWORD -mount=students $VAULT_PATH_VECTOR_OPENS_ANS_ROLE > $ANS_PLBK_FILE_PATH_DIR/$FILE_VECTOR_OPENS_ANS_ROLE_PASSWORD
+    - echo "Качаем модули для ансибла (в частности для docker compose) от коммьюнити..."
+    - ansible-galaxy collection install community.docker
+    - echo "Запускаем плейбук проекта (без развёртывания приложения на сервере)..."
+    - ansible-playbook $ANS_PLBK_FILE --vault-password-file $ANS_PLBK_DEPLOY_FILE_PATH_DIR/$FILE_VECTOR_OPENS_ANS_ROLE_PASSWORD --extra-vars "ans_vault_vector_opens_vars=$ANS_PLBK_FILE_PATH_DIR/$FILE_VECTOR_OPENS_ANS_ROLE_FILE dotnet_app_server_path=$ANS_EXVAR_DNET_SERV_PATH domainservice_port_proxy_pass=$ANS_EXVAR_DOMAIN_APP_PORT_PRPASS gatewayservice_port_proxy_pass=$ANS_EXVAR_GATEW_APP_PORT_PRPASS" ${ANS_PLAYB_OPTIONS}
+    - echo "Переходим в директорию с плейбуком для развёртывания приложения на сервере..."
+    - cd $ANS_PLBK_DEPLOY_FILE_PATH_DIR
+    - pwd
+    - echo "Качаем из вольта зашифрованный секрет со значениями токена на скачивание репозитория (и пароль для его расшифровки)..."
+    - $VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN -mount=students $VAULT_PATH_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN > $ANS_PLBK_DEPLOY_FILE_PATH_DIR/$FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN
+    - $VAULT_PATH kv get -field=$VAULT_FIELD_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD -mount=students $VAULT_PATH_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN > $ANS_PLBK_DEPLOY_FILE_PATH_DIR/$FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD
+    - echo "Запускаем плейбук проекта для развёртывания приложения на сервере..."
+    - ansible-playbook $ANS_PLBK_DEPLOY_FILE --vault-password-file $ANS_PLBK_DEPLOY_FILE_PATH_DIR/$FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN_PASSWORD --extra-vars "project_path=${CI_PROJECT_PATH} project_name=${CI_PROJECT_NAME} project_commit=${CI_COMMIT_SHA} project_branch=$TARGET_BRANCH_NAME dotnet_app_server_path=$ANS_EXVAR_DNET_SERV_PATH ans_vault_deploy_token_path_and_name=$ANS_PLBK_DEPLOY_FILE_PATH_DIR/$FILE_GL_PROJ_PWD_ANS_VAULT_DEPLOY_TOKEN port_proxy_pass=$ANS_EXVAR_PWD_APP_PORT_PRPASS" ${ANS_PLAYB_OPTIONS}
+#Тест доступности вне ансибла роли deploy_dotnet_app_role, так как приложение может разворачиваться вне разворачивания nginx и может происходить перед настройкой nginx
+#То же самое, почему вне nginx_role
+    - echo "Смотрим, доступен ли развёртнутый сервис чеерз внешний домен..."
+    - export SERVICE_TEST_NGINX_LOCATION="service-$(echo "${CI_PROJECT_NAME}" | sed 's/service$//' | tr -d '-')"        #Не моя идея самого решения, но идея, что это необходимо, моя
+    - |
+      response=$(curl -k --write-out "%{http_code}" --silent --output /dev/null https://st05.psb.roleum.ru/st05/$SERVICE_TEST_NGINX_LOCATION)
+      if [ "$response" -eq 200 ]; then
+        echo "Сайт доступен, а это приятно"
+      else
+        echo "Блин блинский, до Нового года $response дней (это код полученной ошибки)"
+        exit 1
+      fi
+  rules:
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "production"'
+      when: manual
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+    - when: never
+  allow_failure: true
+
+# Этап упаковки и выкладывания артефакта в Nexus (и в GitLab)
+package-nexus:
+  stage: package
+  tags:
+    - project-docker-runner
+  variables:
+    # Переменные окружения, которые будут использоваться в скрипте
+    TARGET_BRANCH_NAME: ${CI_COMMIT_BRANCH}       #Если это merge request, то эта переменная далее переопределится
+    APP_NAME: project-app${CI_COMMIT_SHORT_SHA}.zip
+    VAULT_ADDR: http://vault:8200
+    VAULT_VERSION: vault_1.15.4_linux_amd64
+    VAULT_VERSION_ZIP: $VAULT_VERSION.zip
+    NEXUS_REPOS_VAULT_PATH: https://nexus/repository/shared-files
+    NEXUS_REPOS_PROJ_PATH: https://nexus/repository/nuget-raw-hosted/dbarazenko
+    NEXUS_REPOS_PROJ_APP_FILE: project-app.zip
+    VAULT_PATH_NEXUS: dbarazenko/nexus
+    VAULT_FIELD_NEXUS_USER: user
+    VAULT_FIELD_NEXUS_PASS: password
+  before_script:
+    - echo "Определяем, какая на самом деле целевая ветка пайплайна..."
+    - '[[ -n "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" ]] && TARGET_BRANCH_NAME=${CI_MERGE_REQUEST_TARGET_BRANCH_NAME} || true'        #Не моя реализация, но сам придумал идею
+    - echo "Переопределяем имя будущего архива, который мы экспортируем в nexus в зависимости от имени целевой ветки..."
+    - |
+      if [[ "$TARGET_BRANCH_NAME" != "main" ]]; then
+          MODIFIED_BRANCH_NAME="${TARGET_BRANCH_NAME//\//-}"
+          EXTENSION="${NEXUS_REPOS_PROJ_APP_FILE##*.}"
+          FILE_BASE="${NEXUS_REPOS_PROJ_APP_FILE%.*}"
+          NEXUS_REPOS_PROJ_APP_FILE="${FILE_BASE}-${MODIFIED_BRANCH_NAME}.${EXTENSION}"
+      fi
+#Три строчки в теле предыдущего if я просто в ЖПТ получил и не парился, пока я сам не столь умён
+#Задумка в том, что мы не знаем щаблон-имя архива и не знаем, какое расширение, но знаем,
+#что есть какое-либо расширение у файла
+    - echo "В итоге переопределения имени будущего архива получили..."
+    - 'echo "NEXUS_REPOS_PROJ_APP_FILE: $NEXUS_REPOS_PROJ_APP_FILE"'
+    - wget --no-check-certificate $NEXUS_REPOS_VAULT_PATH/$VAULT_VERSION_ZIP -q
+    - unzip -o $VAULT_VERSION_ZIP
+    - export VAULT_PATH=$(realpath vault)
+    - echo "Получение токена из Vault..."
+    - export VAULT_TOKEN="$($VAULT_PATH write -field=token auth/jwt/login role=dbarazenko jwt=$CI_JOB_JWT)"
+    - echo "Подготовка необходимых переменных..."
+    - export NEXUS_USER="$($VAULT_PATH kv get -field=$VAULT_FIELD_NEXUS_USER -mount=students $VAULT_PATH_NEXUS)"
+    - export NEXUS_PASS="$($VAULT_PATH kv get -field=$VAULT_FIELD_NEXUS_PASS -mount=students $VAULT_PATH_NEXUS)"
+  script:
+    - echo "Целевая ветка, под которую делается развёртывание..."
+    - 'echo "Target Branch: $TARGET_BRANCH_NAME"'
+    - echo "Публикуем приложение и фиксируем полученный артефакт..."
+    - dotnet publish -c Release -o publish src/MyApp/MyApp.csproj
+    - zip -r $APP_NAME publish
+    - curl -v -u $NEXUS_USER:$NEXUS_PASS --upload-file ./$APP_NAME $NEXUS_REPOS_PROJ_PATH/${CI_PROJECT_NAME}/$NEXUS_REPOS_PROJ_APP_FILE
+  artifacts:
+    paths:
+      - publish/
+    expire_in: 1 day
+  rules:
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main"'
+      needs: ["deploy-nginx-vector-app"]
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "production"'
+      needs: ["deploy-nginx-vector-app"]
+      when: manual
+    - if: '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "staging"'
+      needs: ["deploy-nginx-vector-app"]
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+    - when: never
+  allow_failure: true
+

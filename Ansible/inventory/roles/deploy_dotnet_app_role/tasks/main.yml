@@ -1,0 +1,73 @@
+---
+#Развёртывание dotnet приложения из nexus от одного из двух репозиториев: domainservice или gatewayservice
+
+- name: Проверяем, установлен ли dotnet
+  command: dotnet --version
+
+- name: Подгружаем переменные из файла с секретами про нужный для роли deploy token
+  include_vars: "{{ans_vault_deploy_token_path_and_name}}"
+
+- name: Клонируем репозиторий с приложением
+  become: true
+  git:
+    repo: "https://{{ token_username }}:{{ tolen_password }}@{{ gitlab_url }}/{{ project_path }}.git"
+    dest: "/opt/{{ project_name }}"
+    version: "{{ project_commit }}"
+    clone: yes
+    force: yes
+
+- name: Устанавливаем владельца и группу для каталога приложения
+  become: true
+  file:
+    path: "/opt/{{ project_name }}"
+    owner: "user"
+    group: "user"
+    recurse: yes
+
+- name: Сверяем ветку пайплайна со списком особых веток
+  set_fact:
+    is_special_branch: "{{ project_branch in branches.special_branches }}"
+
+- name: Переписываем основной конфиг, если ветка совпала со списком
+  become: true
+  copy:
+    src: "/opt/{{ project_name }}/src/appsettings.{{ project_branch }}.json"
+    dest: "/opt/{{ project_name }}/src/appsettings.json"
+    remote_src: true
+  when: is_special_branch
+
+- name: Удаляем все специальные конфиги, так как больше они нам не нужны
+  become: true
+  file:
+    path: "/opt/{{ project_name }}/src/appsettings.{{ item }}.json"
+    state: absent
+  loop: "{{ branches.special_branches }}"
+  when: not is_special_branch
+
+- name: Восстанавливаем зависимости проекта
+  become: true
+  command: dotnet restore
+  args:
+    chdir: "/opt/{{ project_name }}"
+
+- name: Собираем проект
+  become: true
+  command: dotnet build
+  args:
+    chdir: "/opt/{{ project_name }}"
+
+- name: Публикуем приложение
+  become: true
+  command: dotnet publish -c Release -o /var/{{ project_name }}
+  args:
+    chdir: "/opt/{{ project_name }}"
+
+- name: Создаем файл сервиса.{{ project_name }} systemd
+  become: true
+  template:
+    src: project-app.service.j2
+    dest: /etc/systemd/system/{{ project_name }}.service
+    force: yes
+  notify:
+    - Reload systemd
+    - Start {{ project_name }}

@@ -1,0 +1,88 @@
+---
+#Разворачиваем Vector, который будет пересылать логи сервисов в opensearch
+
+- name: Подгружаем переменные из файла с секретами про пользователей вектора и опенсерча
+  include_vars: "{{ans_vault_vector_opens_vars}}"
+
+- name: Создаём директории под корректную работу vector
+  become: true
+  file:
+    path: "{{ server.vector_path }}/{{ item }}"
+    state: directory
+  loop: "{{ server.new_directory.values() }}"
+
+- name: Копируем vector.yml из шаблонов
+  become: true
+  template:
+    src: vector.yml.j2
+    dest: "{{ server.vector_path }}/{{ server.new_directory.vector_dir }}/vector.yml"
+
+#Таски по установке docker взял из какой-то старой работы для ПСБ.Школы. Вроде, работало
+- name: Устанавливаем docker с compose для запуска vector
+  become: true
+  apt:
+    name: "{{ item }}"
+    state: present
+    update_cache: yes
+  loop: "{{ dependencies_docker }}"
+
+- name: add GPG key
+  become: true
+  apt_key:
+    url: "{{ gpg_key }}"
+    state: present
+
+- name: add docker repository to apt
+  become: true
+  apt_repository:
+    repo: "{{ docker_repo }}"
+    state: present
+
+- name: install docker
+  become: true
+  apt:
+    name: "{{item}}"
+    state: latest
+    update_cache: yes
+  loop: "{{ docker_apt }}"
+
+# Проверяем корректность установленных зависимостей и самого докера
+
+- name: check docker is active
+  become: true
+  service:
+    name: docker
+    state: started
+    enabled: yes
+
+- name: Ensure group "docker" exists
+  become: true
+  group:
+    name: docker
+    state: present
+
+# Добавляем пользователя в группу Docker
+
+- name: adding user to docker group
+  become: true
+  user:
+    name: "{{ ansible_facts['user_id'] }}"
+    groups: docker
+    append: yes
+
+#Теперь более актуальные наработки (из последних работ и написанное под проект)
+
+- name: Копируем docker-compose.yml из шаблонов
+  become: true
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ server.vector_path }}/{{ server.new_directory.vector_dir }}/docker-compose.yml"
+
+#Важно помнить и понимать. Использует команду docker compose, а не docker-compose. То есть необходимо иметь на сервере именно docker С МОДУЛЕМ compose, а не docker-compose
+- name: Запускаем docker-compose файл
+  become: true
+  community.docker.docker_compose_v2:
+    project_src: "{{ server.vector_path }}/{{ server.new_directory.vector_dir }}"
+    pull: "always"
+    recreate: "auto"
+    state: "present"

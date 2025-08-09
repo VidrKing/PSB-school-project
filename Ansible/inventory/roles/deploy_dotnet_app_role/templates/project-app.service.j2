@@ -1,0 +1,13 @@
+[Unit]
+Description=My .NET Core App
+[Service]
+WorkingDirectory=/var/{{ project_name }}
+ExecStart={{ dotnet_app_server_path }}/dotnet /var/{{ project_name }}/MyApp.dll --urls="http://localhost:{{ port_proxy_pass }}"
+Restart=always
+# Restart service after 10 seconds if the dotnet service crashes:
+RestartSec=10
+SyslogIdentifier=myapp
+User=www-data
+Environment=ASPNETCORE_ENVIRONMENT=Production
+[Install]
+WantedBy=multi-user.target

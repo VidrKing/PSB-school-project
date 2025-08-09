@@ -1,0 +1,75 @@
+---
+#Установка dotnet на сервер (если команда dotnet не работает на сервере)
+
+- name: Устанавливаем значение dotnet.app.server_path (если dotnet_app_server_path определена)
+  set_fact:
+    dotnet: "{{ dotnet | combine({'app': dotnet.app | combine({'server_path': dotnet_app_server_path})}) | combine({'archive': dotnet.archive}) if dotnet_app_server_path is defined else dotnet }}"
+
+- name: Проверка значения переменной
+  debug:
+    msg: "Путь сервера: {{ dotnet.app.server_path }}"
+
+- name: Проверяем, установлен ли dotnet
+  command: dotnet --version
+  register: dotnet_version_check
+  ignore_errors: true
+
+- name: Обновляем кэш пакетов
+  become: true
+  apt:
+    update_cache: yes
+  when: dotnet_version_check.rc != 0
+
+- name: Устанавливаем зависимости под dotnet
+  become: true
+  apt:        #Плохо и неправильно через apt, так ещё и latest, но пока без конкретных версий
+    name: "{{ item }}"
+    state: latest
+  loop: "{{ download_dependencies }}"
+  when: dotnet_version_check.rc != 0
+
+- name: Создаём директорию {{ dotnet.app.server_path }}/, если она не существует
+  become: true
+  file:
+    path: "{{ dotnet.app.server_path }}"
+    state: directory
+    mode: '0755'
+  when: dotnet_version_check.rc != 0
+
+- name: Скачиваем архив с dotnet
+  become: true
+  get_url:
+    url: "{{ dotnet.archive.rep_path }}/{{ dotnet.archive.name }}"
+    dest: "{{ dotnet.archive.server_path }}/{{ dotnet.archive.name }}"
+    mode: '0644'
+  when: dotnet_version_check.rc != 0
+
+- name: Распаковываем .NET Core SDK в {{ dotnet.archive.server_path }}
+  become: true
+  unarchive:
+    src: "{{ dotnet.archive.server_path }}/{{ dotnet.archive.name }}"
+    dest: "{{ dotnet.app.server_path }}"
+    remote_src: yes
+  when: dotnet_version_check.rc != 0
+#Муки в 10-11 часов решились идеей, что можно разместить dotnet в директории, которая и так в PATH (в данном случае /usr/local/bin)
+
+#- name: Обновляем PATH для всех будущих сессий (по итогу таски триггер для хендлера по переподключению по ssh)
+#  lineinfile:
+#    path: /home/user/.bashrc
+#    regexp: '^export PATH=.*:{{ dotnet.app.server_path }}'
+#    line: 'export PATH=$PATH:{{ dotnet.app.server_path }}'
+#    state: present
+#  when: dotnet_version_check.rc != 0
+#  notify:
+#    - Reset connection
+#
+#- name: Обновляем PATH v2 (unix.stackexchange.com)
+#  become: true
+#  lineinfile:
+#    dest: /etc/environment
+#    line: "export PATH={{ dotnet.app.server_path }}:$PATH"
+#    owner: root
+
+- name: Проверяем, установлен ли dotnet
+  command: dotnet --version
+  when: dotnet_version_check.rc != 0

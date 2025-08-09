@@ -1,0 +1,30 @@
+---
+#Переменные для vector_role
+
+server:
+  vector_path: /opt/vector
+  new_directory:
+    vector_dir: vector
+
+nginx_service:
+  domainservice:
+    name: domain-service
+    lowercase_name: domain_service
+  gatewayservice:
+    name: gateway-service
+    lowercase_name: gateway_service
+
+dependencies_docker:
+  - apt-transport-https
+  - ca-certificates
+  - curl
+  - gnupg-agent
+  - software-properties-common
+gpg_key: https://download.docker.com/linux/ubuntu/gpg
+docker_repo: deb https://download.docker.com/linux/ubuntu bionic stable
+docker_apt:
+  - docker-ce
+  - docker-ce-cli
+  - containerd.io
+  - docker.io
+  - docker-compose

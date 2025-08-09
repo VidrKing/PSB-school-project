@@ -1,0 +1,6 @@
+---
+#Хэндлеры для nginx_role
+- name: Restart Nginx
+  service:
+    name: nginx
+    state: restarted

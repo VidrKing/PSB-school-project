@@ -1,0 +1,12 @@
+---
+#Хэндлеры для nginx_role
+
+- name: Reload systemd
+  become: true
+  command: systemctl daemon-reload
+
+- name: Start {{ project_name }}
+  become: true
+  systemd:
+    name: "{{ project_name }}"
+    state: restarted

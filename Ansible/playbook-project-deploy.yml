@@ -1,0 +1,5 @@
+---
+- name: Разворачивание dotnet приложения из репозитория {{ project_name }} под коммитом {{ project_commit }} на серверах
+  hosts: deploy_dotnet_app
+  roles:
+    - role: deploy_dotnet_app_role

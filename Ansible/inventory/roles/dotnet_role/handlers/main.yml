@@ -1,0 +1,4 @@
+---
+#Хэндлеры для dotnet_role
+- name: Reset connection
+  meta: reset_connection

@@ -1,0 +1,8 @@
+version: '3.7'
+services:
+  vector:
+    image: nexus:9001/timberio/vector:0.39.0-debian
+    restart: unless-stopped
+    volumes:
+      - '{{ server.vector_path }}/{{ server.new_directory.vector_dir }}/vector.yml:/etc/vector/vector.yaml:ro'
+      - '/var/log/nginx:/tmp/nginx:ro'

@@ -1,0 +1,15 @@
+---
+- name: Настройка Dotnet на серверах
+  hosts: dotnet
+  roles:
+    - role: dotnet_role
+
+- name: Настройка NGINX на серверах
+  hosts: nginx
+  roles:
+    - role: nginx_role
+
+- name: Настройка Vector на серверах
+  hosts: vector
+  roles:
+    - role: vector_role
